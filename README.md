@@ -56,9 +56,9 @@ paths = download_images(
 Products are `fits` (multi-band cutout, noise and PSF), `rgb`, `vis` (the
 VIS fit figure), `mask` (artefact mask), and `model` (PSF-convolved galaxy
 models). The default is `fits`. Override `base_url` if the per-lens service
-changes. Files are stored under one directory per tile. Existing files raise
-`FileExistsError` unless `overwrite=True`; HTTP errors and missing products
-raise exceptions. A batch stops on its first error and retains earlier files.
+changes. Files are stored under one directory per tile. Existing files are reused
+with a warning unless `overwrite=True`; HTTP errors and missing products raise
+exceptions. A batch stops on its first error and retains earlier files.
 Some systems or bands lack a completed model.
 
 ## Subtract foreground lens light

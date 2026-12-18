@@ -62,8 +62,11 @@ def test_catalogue_archive_search_and_custom_url(tmp_path, monkeypatch):
         find_lenses(table, ["missing"])
     with pytest.raises(ValueError, match="found 0"):
         load_catalogue(archive, table="missing.csv")
-    with pytest.raises(FileExistsError):
-        download_catalogue(archive)
+    original = archive.read_bytes()
+    with pytest.warns(UserWarning, match="already exists"):
+        assert download_catalogue(archive) == archive
+    assert archive.read_bytes() == original
+    assert urls == ["https://example.org/new.zip"]
 
 
 def test_download_products_and_resolve_dataframe(tmp_path, monkeypatch):
@@ -93,9 +96,14 @@ def test_download_products_and_resolve_dataframe(tmp_path, monkeypatch):
     ]
     assert result["Tile1"]["fits"].read_bytes() == urls[0].encode()
     assert result["Tile1"]["model"] == tmp_path / "Tile1" / "model.fits"
-    with pytest.raises(FileExistsError):
-        download_images(["Tile1"], tmp_path)
+    with pytest.warns(UserWarning, match="already exists"):
+        reused = download_images(["Tile1"], tmp_path)
+    assert reused["Tile1"]["fits"] == result["Tile1"]["fits"]
+    assert reused["Tile1"]["fits"].read_bytes() == urls[0].encode()
+    assert len(urls) == 5
     download_images(["Tile1"], tmp_path, overwrite=True)
+    assert len(urls) == 6
+    assert reused["Tile1"]["fits"].read_bytes() == urls[-1].encode()
 
 
 def test_invalid_identifiers_and_download_failure(tmp_path, monkeypatch):

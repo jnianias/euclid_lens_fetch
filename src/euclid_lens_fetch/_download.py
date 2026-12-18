@@ -13,7 +13,9 @@ def download_file(
     url: str, destination: Path, *, overwrite: bool, timeout: float
 ) -> Path:
     if destination.exists() and not overwrite:
-        warnings.warn(f"File {destination} already exists! Use overwrite=True to replace it.")
+        warnings.warn(
+            f"File {destination} already exists! Use overwrite=True to replace it."
+        )
         return destination
     destination.parent.mkdir(parents=True, exist_ok=True)
 
