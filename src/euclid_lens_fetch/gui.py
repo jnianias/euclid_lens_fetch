@@ -10,12 +10,20 @@ from pathlib import Path
 import pandas as pd
 import requests
 
+from ._preview_cache import (
+    cache_size,
+    clear_cache,
+    download_preview,
+    preview_path,
+    trim_cache,
+)
 from .catalogue import load_catalogue
-from .images import _SAFE_TILE, download_images
+from .images import _SAFE_TILE
 
 PAGE_SIZE = 24
-# An indicative size, not a server-provided measurement.
-PREVIEW_MIB = 0.6
+# Indicative sizes, not server-provided measurements.
+THUMBNAIL_MIB = 0.02
+FULL_IMAGE_MIB = 0.6
 
 
 def filter_catalogue(
@@ -79,7 +87,9 @@ def valid_tile(value: object) -> bool:
     return isinstance(value, str) and _SAFE_TILE.fullmatch(value) is not None
 
 
-def build_page(catalogue: pd.DataFrame, workspace: Path) -> None:
+def build_page(
+    catalogue: pd.DataFrame, workspace: Path, cache_limit: int, cache_lock: asyncio.Lock
+) -> None:
     """Construct a per-browser page for the local NiceGUI application."""
     from nicegui import ui
 
@@ -137,54 +147,138 @@ def build_page(catalogue: pd.DataFrame, workspace: Path) -> None:
         page_number += offset
         gallery.refresh()
 
+    async def confirm(title: str, message: str, action: str) -> bool:
+        with ui.dialog() as dialog, ui.card().classes("w-96"):
+            ui.label(title).classes("text-h6")
+            ui.label(message)
+            with ui.row():
+                ui.button("Cancel", on_click=lambda: dialog.submit(False)).props("flat")
+                ui.button(action, on_click=lambda: dialog.submit(True))
+        confirmed = await dialog
+        dialog.delete()
+        return bool(confirmed)
+
     async def fetch_previews(tiles: list[str]) -> None:
         missing = [
             tile
             for tile in dict.fromkeys(tiles)
-            if not (previews / tile / "rgb.png").is_file()
+            if not preview_path(previews, tile, "thumbnail").is_file()
         ]
         if not missing:
-            ui.notify("All available previews on this page are already cached.")
+            ui.notify("All available thumbnails on this page are already cached.")
             return
-        with ui.dialog() as dialog, ui.card().classes("w-96"):
-            ui.label("Download previews?").classes("text-h6")
-            ui.label(
-                f"{len(missing)} images; approximately {len(missing) * PREVIEW_MIB:.1f} MiB. "
-                "Actual sizes vary. Cached images are not downloaded again."
-            )
-            with ui.row():
-                ui.button("Cancel", on_click=lambda: dialog.submit(False)).props("flat")
-                ui.button("Download", on_click=lambda: dialog.submit(True))
-        confirmed = await dialog
-        dialog.delete()
-        if not confirmed:
+        if not await confirm(
+            "Download thumbnails?",
+            f"{len(missing)} images; approximately {len(missing) * THUMBNAIL_MIB:.2f} MiB. "
+            "Actual sizes vary. Cached images are not downloaded again.",
+            "Download",
+        ):
             return
         failures = []
         progress = ui.notification(
-            "Downloading previews…", spinner=True, timeout=None, close_button=False
+            "Downloading thumbnails…", spinner=True, timeout=None, close_button=False
         )
         try:
-            for index, tile in enumerate(missing, start=1):
-                progress.message = f"Downloading previews: {index}/{len(missing)}"
-                try:
-                    await asyncio.to_thread(
-                        download_images, [tile], previews, products=("rgb",)
-                    )
-                except (requests.RequestException, OSError, ValueError) as exc:
-                    failures.append(f"{tile}: {exc}")
+            async with cache_lock:
+                for index, tile in enumerate(missing, start=1):
+                    progress.message = f"Downloading thumbnails: {index}/{len(missing)}"
+                    try:
+                        await asyncio.to_thread(
+                            download_preview, previews, tile, "thumbnail", cache_limit
+                        )
+                    except (requests.RequestException, OSError, ValueError) as exc:
+                        failures.append(f"{tile}: {exc}")
         finally:
             progress.dismiss()
             gallery.refresh()
         if failures:
             ui.notify(
-                f"{len(failures)} preview downloads failed:\n" + "\n".join(failures),
+                f"{len(failures)} thumbnail downloads failed:\n" + "\n".join(failures),
                 type="negative",
                 multi_line=True,
                 timeout=0,
                 close_button=True,
             )
+        elif any(
+            not preview_path(previews, tile, "thumbnail").is_file() for tile in missing
+        ):
+            ui.notify(
+                "Some thumbnails were evicted because the cache limit is too small.",
+                type="warning",
+                timeout=0,
+                close_button=True,
+            )
         else:
-            ui.notify(f"Downloaded {len(missing)} previews.", type="positive")
+            ui.notify(f"Downloaded {len(missing)} thumbnails.", type="positive")
+
+    async def show_full_image(tile: str) -> None:
+        path = preview_path(previews, tile, "full")
+        confirmed = False
+        try:
+            while True:
+                async with cache_lock:
+                    if path.is_file() or confirmed:
+                        progress = ui.notification(
+                            "Loading full-resolution figure…",
+                            spinner=True,
+                            timeout=None,
+                            close_button=False,
+                        )
+                        try:
+                            await asyncio.to_thread(
+                                download_preview, previews, tile, "full", cache_limit
+                            )
+                        finally:
+                            progress.dismiss()
+                        break
+                confirmed = await confirm(
+                    "Download full-resolution figure?",
+                    f"Approximately {FULL_IMAGE_MIB:.1f} MiB; actual size varies. "
+                    "The original ECLIPSE figure includes the RGB image and the modelling mask.",
+                    "Download",
+                )
+                if not confirmed:
+                    return
+        except (requests.RequestException, OSError, ValueError) as exc:
+            ui.notify(
+                f"Could not load full-resolution figure: {exc}",
+                type="negative",
+                timeout=0,
+                close_button=True,
+            )
+            return
+        gallery.refresh()
+        with full_dialog.clear(), ui.card().classes("w-full max-w-4xl"):
+            ui.label(f"Full-resolution ECLIPSE figure: {tile}").classes("text-h6")
+            ui.label("Original RGB and modelling-mask panels.")
+            ui.image(
+                f"/lens-previews/{tile}/rgb.png?v={path.stat().st_mtime_ns}"
+            ).classes("w-full")
+            ui.button("Close", on_click=full_dialog.close)
+        full_dialog.open()
+
+    async def clear_previews() -> None:
+        if not await confirm(
+            "Clear preview cache?",
+            "Remove cached thumbnails and full-resolution figures? Saved selections are kept.",
+            "Clear cache",
+        ):
+            return
+        try:
+            async with cache_lock:
+                await asyncio.to_thread(clear_cache, previews)
+        except OSError as exc:
+            ui.notify(
+                f"Could not clear preview cache: {exc}",
+                type="negative",
+                timeout=0,
+                close_button=True,
+            )
+        else:
+            ui.notify("Preview cache cleared.", type="positive")
+        gallery.refresh()
+
+    full_dialog = ui.dialog()
 
     ui.add_head_html("""
         <style>
@@ -274,12 +368,18 @@ def build_page(catalogue: pd.DataFrame, workspace: Path) -> None:
                 ).set_enabled(page_number + 1 < pages)
             tiles = [tile for tile in subset["tile_id"] if valid_tile(tile)]
             ui.button(
-                "Download previews for this page",
+                "Download thumbnails for this page",
                 icon="download",
                 on_click=lambda: fetch_previews(tiles),
             ).props("outline")
+            with ui.row().classes("items-center"):
+                ui.label(
+                    f"Preview cache: {cache_size(previews) / 1024**2:.2f} / "
+                    f"{cache_limit / 1024**2:g} MiB"
+                ).classes("text-sm text-slate-600")
+                ui.button("Clear preview cache", on_click=clear_previews).props("flat")
             ui.label(
-                "Click a card to toggle selection. Previews are only downloaded after confirmation."
+                "Click a card to toggle selection. Images are downloaded only after confirmation."
             ).classes("text-sm text-slate-600")
             if not total:
                 ui.label("No lenses match these filters.").classes("text-slate-500")
@@ -288,37 +388,56 @@ def build_page(catalogue: pd.DataFrame, workspace: Path) -> None:
                     object_id = row.unique_identifier
                     tile = row.tile_id
                     is_selected = object_id in selected
-                    with (
-                        ui.card()
-                        .classes(
-                            f"lens-card p-2 gap-2 {'selected' if is_selected else ''}"
-                        )
-                        .props(
-                            f"role=button tabindex=0 aria-pressed={'true' if is_selected else 'false'}"
-                        )
-                        .on("click", lambda _, value=object_id: toggle(value))
-                        .on("keydown.enter", lambda _, value=object_id: toggle(value))
-                        .on(
-                            "keydown.space.prevent",
-                            lambda _, value=object_id: toggle(value),
-                        )
+                    with ui.card().classes(
+                        f"lens-card p-2 gap-2 {'selected' if is_selected else ''}"
                     ):
-                        if valid_tile(tile) and (previews / tile / "rgb.png").is_file():
-                            ui.image(f"/lens-previews/{tile}/rgb.png").classes("w-full")
-                        else:
-                            with ui.element("div").classes(
-                                "w-full h-40 bg-slate-100 flex items-center justify-center"
-                            ):
-                                ui.label(
-                                    "Preview not downloaded"
-                                    if valid_tile(tile)
-                                    else "No tile available"
-                                ).classes("text-xs text-slate-500")
-                        ui.label(object_id).classes("font-semibold text-sm break-all")
-                        ui.label(
-                            f"Grade {row.grade if pd.notna(row.grade) else '—'}"
-                            f" · {'Selected' if is_selected else 'Not selected'}"
-                        ).classes("text-xs text-slate-600")
+                        with (
+                            ui.element("div")
+                            .classes("w-full cursor-pointer")
+                            .props(
+                                f"role=button tabindex=0 aria-pressed={'true' if is_selected else 'false'}"
+                            )
+                            .on("click", lambda _, value=object_id: toggle(value))
+                            .on(
+                                "keydown.enter",
+                                lambda _, value=object_id: toggle(value),
+                            )
+                            .on(
+                                "keydown.space.prevent",
+                                lambda _, value=object_id: toggle(value),
+                            )
+                        ):
+                            thumb = (
+                                preview_path(previews, tile, "thumbnail")
+                                if valid_tile(tile)
+                                else None
+                            )
+                            if thumb is not None and thumb.is_file():
+                                os.utime(thumb, None)
+                                ui.image(
+                                    f"/lens-previews/{tile}/thumbnail.jpg?v={thumb.stat().st_mtime_ns}"
+                                ).classes("w-full")
+                            else:
+                                with ui.element("div").classes(
+                                    "w-full h-40 bg-slate-100 flex items-center justify-center"
+                                ):
+                                    ui.label(
+                                        "Thumbnail not downloaded"
+                                        if valid_tile(tile)
+                                        else "No tile available"
+                                    ).classes("text-xs text-slate-500")
+                            ui.label(object_id).classes(
+                                "font-semibold text-sm break-all"
+                            )
+                            ui.label(
+                                f"Grade {row.grade if pd.notna(row.grade) else '—'}"
+                                f" · {'Selected' if is_selected else 'Not selected'}"
+                            ).classes("text-xs text-slate-600")
+                        if valid_tile(tile):
+                            ui.button(
+                                "Full resolution",
+                                on_click=lambda _, value=tile: show_full_image(value),
+                            ).props("flat dense")
 
     gallery()
 
@@ -333,7 +452,12 @@ def main() -> None:
         help="Directory for cached previews and saved selection",
     )
     parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument(
+        "--cache-mib", type=int, default=256, help="Maximum preview cache size in MiB"
+    )
     args = parser.parse_args()
+    if args.cache_mib <= 0:
+        parser.error("--cache-mib must be a positive integer")
 
     try:
         from nicegui import app, ui
@@ -365,11 +489,14 @@ def main() -> None:
     preview_dir = args.workspace / "previews"
     preview_dir.mkdir(exist_ok=True)
     load_selection(args.workspace / "selection.json")
+    cache_limit = args.cache_mib * 1024**2
+    trim_cache(preview_dir, cache_limit)
+    cache_lock = asyncio.Lock()
     app.add_media_files("/lens-previews", preview_dir)
 
     @ui.page("/")
     def page() -> None:
-        build_page(catalogue, args.workspace)
+        build_page(catalogue, args.workspace, cache_limit, cache_lock)
 
     ui.run(host="127.0.0.1", port=args.port, reload=False, title="Euclid Lens Explorer")
 

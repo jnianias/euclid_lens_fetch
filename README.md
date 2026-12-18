@@ -106,10 +106,20 @@ using `download_catalogue` above.
 
 Filter by object/tile ID, grade, model inspection, minimum lens score, and
 maximum source effective radius. Apply the filters to see the result count.
-The gallery is paginated, with 24 candidates per page. Preview downloads require
-confirmation for each page and show an approximate size; actual sizes vary.
-Already cached previews are reused. The app does not download previews just
-because a page is opened, and reports unavailable previews.
+The gallery is paginated, with 24 candidates per page, and uses the ECLIPSE
+website's small RGB thumbnails. Downloads require confirmation for each page and
+show an approximate size; actual sizes vary. The full-resolution button opens
+the original ECLIPSE figure (including the modelling-mask panel), requesting
+confirmation first if it is not cached. The app reports unavailable images and
+does not download images just because a page is opened.
+
+Previews are cached across sessions in the workspace, with a default limit of
+256 MiB. Least recently used previews are evicted when necessary; change the
+limit using `--cache-mib`, or use **Clear preview cache** to remove cached
+thumbnails and full-resolution figures. Downloads can temporarily exceed the
+limit while in progress. Existing full-resolution previews from earlier versions
+are included in the limit. Clearing the cache never removes saved selections or
+FITS products. The thumbnail URLs come from the ECLIPSE website and may change.
 
 Click cards to toggle selections; the select, clear and invert controls apply to
 **all matching results**, not just the current page. Selections persist across
