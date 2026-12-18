@@ -8,7 +8,6 @@ import requests
 
 import warnings
 
-
 def download_file(
     url: str, destination: Path, *, overwrite: bool, timeout: float
 ) -> Path:
