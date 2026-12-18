@@ -2,11 +2,11 @@
 
 import os
 import tempfile
+import warnings
 from pathlib import Path
 
 import requests
 
-import warnings
 
 def download_file(
     url: str, destination: Path, *, overwrite: bool, timeout: float
