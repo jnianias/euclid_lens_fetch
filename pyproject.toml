@@ -11,6 +11,12 @@ dependencies = [
     "requests>=2.31",
 ]
 
+[project.optional-dependencies]
+gui = ["nicegui>=3.0,<4"]
+
+[project.scripts]
+euclid-lens-gui = "euclid_lens_fetch.gui:main"
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
@@ -18,6 +24,7 @@ build-backend = "hatchling.build"
 [dependency-groups]
 dev = [
     "ipykernel>=7.4.0",
+    "matplotlib>=3.11.2",
     "pytest>=8",
     "ruff>=0.17.7",
 ]

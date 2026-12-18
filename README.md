@@ -88,12 +88,59 @@ flags before scientific use.
 See the [ECLIPSE data documentation](https://euclid-eclipse-lenses.org/about)
 and [release information and citations](https://zenodo.org/records/19654904).
 
+## Browser GUI prototype
+
+Install the optional GUI dependencies and launch the app using a previously
+downloaded catalogue archive:
+
+```bash
+pip install '.[gui]'
+euclid-lens-gui catalogue_csvs.zip
+```
+
+The app runs locally at `http://127.0.0.1:8080`. Use `--port` to choose another
+port or `--workspace PATH` to choose where previews and selection data are saved
+(by default `~/.euclid-lens-fetch`). It is intended for a single local user;
+do not expose it to a network. The catalogue itself must be downloaded separately
+using `download_catalogue` above.
+
+Filter by object/tile ID, grade, model inspection, minimum lens score, and
+maximum source effective radius. Apply the filters to see the result count.
+The gallery is paginated, with 24 candidates per page. Preview downloads require
+confirmation for each page and show an approximate size; actual sizes vary.
+Already cached previews are reused. The app does not download previews just
+because a page is opened, and reports unavailable previews.
+
+Click cards to toggle selections; the select, clear and invert controls apply to
+**all matching results**, not just the current page. Selections persist across
+pages, filter changes and restarts as object IDs in `selection.json` in the
+workspace. The file can be read with Python's `json` module. This prototype does
+not yet download FITS products or perform subtraction from the GUI.
+Use one browser tab at a time to avoid conflicting selection edits.
+
+To pass the selection back to the Python API:
+
+```python
+import json
+from pathlib import Path
+
+from euclid_lens_fetch import download_images, find_lenses
+
+ids = json.loads((Path.home() / ".euclid-lens-fetch" / "selection.json").read_text())
+selected = find_lenses(catalogue, ids)
+# Review the selection and download size before requesting FITS products.
+paths = download_images(selected, "lenses", products=("fits", "model"))
+```
+
+Rows without a tile ID or model cannot be downloaded; filter or inspect those
+rows before calling `download_images`.
+
 ## Development
 
 Install [uv](https://docs.astral.sh/uv/), then run the checks used by CI:
 
 ```bash
-uv sync --locked --group dev
+uv sync --locked --extra gui --group dev
 uv run --locked --no-sync ruff check src tests
 uv run --locked --no-sync ruff format --check src tests
 uv run --locked --no-sync pytest -q

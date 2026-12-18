@@ -6,12 +6,15 @@ from pathlib import Path
 
 import requests
 
+import warnings
+
 
 def download_file(
     url: str, destination: Path, *, overwrite: bool, timeout: float
 ) -> Path:
     if destination.exists() and not overwrite:
-        raise FileExistsError(f"File already exists: {destination}")
+        warnings.warn(f"File {destination} already exists! Use overwrite=True to replace it.")
+        return destination
     destination.parent.mkdir(parents=True, exist_ok=True)
 
     with requests.get(url, stream=True, timeout=timeout) as response:
